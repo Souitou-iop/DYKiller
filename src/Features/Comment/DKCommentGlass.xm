@@ -52,6 +52,10 @@ static __weak UIView *gLastFieldSlot = nil;
 static __weak UIView *gLastInputContainer = nil;
 // 在场的输入区附件栏（小表情栏 / 发布引导栏），同步时按输入区玻璃覆盖范围清底色。
 static NSHashTable<UIView *> *gEmoticonBars = nil;
+// 非当前主输入栏的输入容器（例如 AI 解析页自己的输入栏）。
+static NSHashTable<UIView *> *gExtraInputContainers = nil;
+// 兜底：按「问AI或按住说话」占位文案找到的 AI 输入胶囊槽位，功能关闭时需还原。
+static NSHashTable<UIView *> *gAIInputFallbackSlots = nil;
 // 最近同步的评论控制器，供附件栏路径触发补同步。
 static __weak UIViewController *gLastController = nil;
 
@@ -237,13 +241,33 @@ static UIView *DKPanelSlot(UIViewController *controller) {
     return inner.isViewLoaded ? inner.view : nil;
 }
 
-static UIView *DKInputContainer(UIViewController *controller) {
+static void DKCollectInputContainers(UIView *view, NSMutableArray<UIView *> *out, NSUInteger depth) {
+    if (!view || depth > 8) return;
     Class containerClass = NSClassFromString(kDKInputContainerClass);
-    if (!containerClass || !controller.isViewLoaded) return nil;
-    for (UIView *subview in controller.view.subviews) {
-        if ([subview isKindOfClass:containerClass]) return subview;
+    if (!containerClass) return;
+    for (UIView *subview in view.subviews) {
+        if ([subview isKindOfClass:containerClass]) {
+            [out addObject:subview];
+            continue;
+        }
+        if ([subview isKindOfClass:UICollectionView.class] || [subview isKindOfClass:UITableView.class]) continue;
+        DKCollectInputContainers(subview, out, depth + 1);
     }
-    return nil;
+}
+
+static NSArray<UIView *> *DKInputContainers(UIViewController *controller) {
+    if (!controller.isViewLoaded) return @[];
+    NSMutableArray<UIView *> *containers = [NSMutableArray array];
+    DKCollectInputContainers(controller.view, containers, 0);
+    return containers;
+}
+
+static UIView *DKInputContainer(UIViewController *controller) {
+    NSArray<UIView *> *containers = DKInputContainers(controller);
+    for (UIView *container in containers) {
+        if (DKViewIsVisible(container)) return container;
+    }
+    return containers.firstObject;
 }
 
 // 仅解析输入框圆角胶囊槽位；输入区整体底色由容器玻璃统一覆盖。
@@ -254,15 +278,20 @@ static UIView *DKInputFieldSlot(UIView *container) {
     DKCollectSlotCandidates(container, 0, candidates);
 
     CGSize size = container.bounds.size;
+    UIView *wideFallback = nil;
     for (UIView *candidate in candidates) {
         // 跳过满宽底色槽与子面板，仅匹配非满宽胶囊。
         CGSize candidateSize = candidate.bounds.size;
         if (fabs(candidateSize.width - size.width) <= kDKSlotSizeTolerance) continue;
         // 排除圆角控件（如发送键），输入框胶囊本身不是 UIControl。
-        if ([candidate isKindOfClass:UIControl.class]) continue;
-        if (candidate.layer.cornerRadius > 0.0) return candidate;
+        if (![candidate isKindOfClass:UIControl.class] && candidate.layer.cornerRadius > 0.0) return candidate;
+        // AI 输入栏可能是整条可点击的大胶囊控件，或圆角由子视图承载：允许宽胶囊兜底。
+        if (candidateSize.width >= size.width * 0.55 && candidateSize.height >= 28.0 && candidateSize.height <= 120.0) {
+            if (candidate.layer.cornerRadius > 0.0) return candidate;
+            if (!wideFallback) wideFallback = candidate;
+        }
     }
-    return nil;
+    return wideFallback;
 }
 
 #pragma mark - 玻璃层
@@ -648,6 +677,83 @@ static void DKMaterializeSlotGlass(UIView *slot, UIViewController *controller) A
     if (glass) DKMaterializeGlass(glass, controller);
 }
 
+// AI 解析页的底部输入胶囊的宿主类可能不是 CommentInputContainerView：
+// 按「问AI或按住说话」等占位文案找到文字控件，再向上取宽胶囊祖先槽位挂同一套液态玻璃。
+static BOOL DKIsAIParseInputPlaceholder(UIView *view) {
+    NSString *text = nil;
+    if ([view isKindOfClass:UILabel.class]) {
+        text = ((UILabel *)view).text;
+    } else if ([view isKindOfClass:UITextField.class]) {
+        UITextField *field = (UITextField *)view;
+        text = field.placeholder.length ? field.placeholder : field.text;
+    } else if ([view isKindOfClass:UIButton.class]) {
+        text = ((UIButton *)view).currentTitle;
+    } else if ([view isKindOfClass:UITextView.class]) {
+        text = ((UITextView *)view).text;
+    }
+    if (text.length == 0) text = view.accessibilityLabel;
+    if (text.length == 0) return NO;
+    return [text containsString:@"问AI"] || [text containsString:@"按住说话"] || [text containsString:@"AI或找你想看"];
+}
+
+static void DKCollectAIParsePlaceholders(UIView *view, UIView *root, NSMutableArray<UIView *> *out, NSUInteger depth) {
+    if (!view || depth > 12) return;
+    if ([view isKindOfClass:UICollectionView.class] || [view isKindOfClass:UITableView.class]) return;
+    if (DKIsAIParseInputPlaceholder(view)) {
+        CGRect inRoot = [view convertRect:view.bounds toView:root];
+        if (CGRectGetMinY(inRoot) >= CGRectGetHeight(root.bounds) * 0.68) [out addObject:view];
+    }
+    for (UIView *subview in view.subviews) DKCollectAIParsePlaceholders(subview, root, out, depth + 1);
+}
+
+static UIView *DKAIParseInputSlotForPlaceholder(UIView *placeholder, UIView *root) API_AVAILABLE(ios(26.0)) {
+    CGFloat rootWidth = CGRectGetWidth(root.bounds);
+    UIView *candidate = placeholder;
+    UIView *fallback = nil;
+    for (NSUInteger depth = 0; candidate && candidate != root && depth < 8; depth++) {
+        CGRect frame = [candidate convertRect:candidate.bounds toView:root];
+        CGFloat width = CGRectGetWidth(frame), height = CGRectGetHeight(frame);
+        if (width >= rootWidth * 0.55 && width <= rootWidth + 1.0 && height >= 30.0 && height <= 120.0) {
+            if (candidate.layer.cornerRadius > 0.0 || DKColorIsOpaque(candidate.backgroundColor)) return candidate;
+            if (!fallback) fallback = candidate;
+        }
+        candidate = candidate.superview;
+    }
+    return fallback;
+}
+
+static void DKSyncAIParseInputGlass(UIViewController *controller, NSArray<UIView *> *containers) API_AVAILABLE(ios(26.0)) {
+    if (!controller.isViewLoaded) return;
+    NSMutableArray<UIView *> *placeholders = [NSMutableArray array];
+    DKCollectAIParsePlaceholders(controller.view, controller.view, placeholders, 0);
+    if (placeholders.count == 0) return;
+
+    NSHashTable *seen = [NSHashTable weakObjectsHashTable];
+    for (UIView *placeholder in placeholders) {
+        BOOL insideKnownContainer = NO;
+        for (UIView *container in containers) {
+            if ([placeholder isDescendantOfView:container]) {
+                insideKnownContainer = YES;
+                break;
+            }
+        }
+        // 已知输入容器由 DKSyncInputGlass 处理；这里只兜底其它宿主类。
+        if (insideKnownContainer) continue;
+
+        UIView *slot = DKAIParseInputSlotForPlaceholder(placeholder, controller.view);
+        if (!slot || [seen containsObject:slot]) continue;
+        [seen addObject:slot];
+
+        UIVisualEffectView *glass = (UIVisualEffectView *)DKAttachGlass(slot, DKGlassShapeField, NO);
+        if (!glass) continue;
+        if (!CGRectEqualToRect(glass.frame, slot.bounds)) glass.frame = slot.bounds;
+        DKEnsureBackmost(slot, glass);
+        DKClearCoverLayers(slot, 3);
+        [gAIInputFallbackSlots addObject:slot];
+        DKMaterializeSlotGlass(slot, controller);
+    }
+}
+
 static void DKCommentGlassSync(UIViewController *controller) API_AVAILABLE(ios(26.0)) {
     BOOL enabled = DKCommentGlassEnabled();
     if (!enabled && !gEverAttached) return;
@@ -655,12 +761,23 @@ static void DKCommentGlassSync(UIViewController *controller) API_AVAILABLE(ios(2
     UIView *panel = DKPanelSlot(controller);
     if (!panel) return;
 
+    NSArray<UIView *> *inputContainers = DKInputContainers(controller);
     UIView *inputContainer = DKInputContainer(controller);
 
     if (!enabled) {
         DKDetachGlass(panel);
         DKDetachGlass(inputContainer);
         DKDetachGlass(DKInputFieldSlot(inputContainer));
+        for (UIView *container in inputContainers) {
+            DKDetachGlass(container);
+            DKDetachGlass(DKInputFieldSlot(container));
+        }
+        for (UIView *container in gExtraInputContainers.allObjects) {
+            DKDetachGlass(container);
+            DKDetachGlass(DKInputFieldSlot(container));
+        }
+        for (UIView *slot in gAIInputFallbackSlots.allObjects) DKDetachGlass(slot);
+        [gAIInputFallbackSlots removeAllObjects];
         DKRestoreAllCovers();
         DKRestoreAllFoldMasks();
         return;
@@ -683,7 +800,14 @@ static void DKCommentGlassSync(UIViewController *controller) API_AVAILABLE(ios(2
         DKClearCoverLayers(panel, kDKPanelCoverWalkDepth);
 
         // 先摆输入栏，再按它实际盖住的那一段给主面板玻璃定高。
+        for (UIView *container in inputContainers) {
+            if (!DKViewIsVisible(container)) continue;
+            DKSyncInputGlass(container);
+            if (container != inputContainer) [gExtraInputContainers addObject:container];
+        }
+        // DKSyncInputGlass 内会更新 gLastInputContainer；多输入容器时固定回当前主输入栏供主面板让位。
         DKSyncInputGlass(inputContainer);
+        if (inputContainer) gLastInputContainer = inputContainer;
         DKSyncPanelGlassHeight();
     }
 
@@ -692,10 +816,12 @@ static void DKCommentGlassSync(UIViewController *controller) API_AVAILABLE(ios(2
     if (panelGlass) {
         DKApplyGlassStyle(style, YES);
         DKMaterializeGlass(panelGlass, controller);
-        if (DKViewIsVisible(inputContainer)) {
-            DKMaterializeSlotGlass(inputContainer, controller);
-            DKMaterializeSlotGlass(DKInputFieldSlot(inputContainer), controller);
+        for (UIView *container in inputContainers) {
+            if (!DKViewIsVisible(container)) continue;
+            DKMaterializeSlotGlass(container, controller);
+            DKMaterializeSlotGlass(DKInputFieldSlot(container), controller);
         }
+        DKSyncAIParseInputGlass(controller, inputContainers);
         DKApplyEmoticonBars();
     }
 }
@@ -720,6 +846,21 @@ static void DKCommentGlassSync(UIViewController *controller) API_AVAILABLE(ios(2
 - (void)viewDidLayoutSubviews {
     %orig;
     DKCommentPadBackdropSync(self);
+    if (@available(iOS 26.0, *)) DKCommentGlassSync(self);
+}
+
+- (void)containerScrollViewWillBeginDragging:(UIScrollView *)scrollView {
+    %orig;
+    if (@available(iOS 26.0, *)) DKCommentGlassSync(self);
+}
+
+- (void)containerScrollViewDidEndDecelerating:(UIScrollView *)scrollView {
+    %orig;
+    if (@available(iOS 26.0, *)) DKCommentGlassSync(self);
+}
+
+- (void)containerScrollViewDidEndScrollingAnimation:(UIScrollView *)scrollView {
+    %orig;
     if (@available(iOS 26.0, *)) DKCommentGlassSync(self);
 }
 
@@ -833,6 +974,8 @@ static void DKTrackEmoticonBar(UIView *bar) API_AVAILABLE(ios(26.0)) {
     gClearedCovers = [NSHashTable weakObjectsHashTable];
     gFoldMaskedViews = [NSHashTable weakObjectsHashTable];
     gEmoticonBars = [NSHashTable weakObjectsHashTable];
+    gExtraInputContainers = [NSHashTable weakObjectsHashTable];
+    gAIInputFallbackSlots = [NSHashTable weakObjectsHashTable];
 
     DKSettingsRegister(DKKeyCommentGlass, ^AWESettingItemModel *{
         AWESettingItemModel *item = DKMakeGlassChoice(DKKeyCommentGlass, DKKeyCommentGlassClear, @"评论区液态玻璃", ^{
