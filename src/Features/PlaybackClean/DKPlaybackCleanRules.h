@@ -27,7 +27,7 @@ BOOL DKCleanIsAnchorRow(UIView *row);
 /// 锚点行的业务号（templateAnchorInfo.name），供诊断使用；取不到返回 nil。
 NSString *DKCleanAnchorName(UIView *row);
 
-/// 元素是否为标签元素（其他用户推荐、好友推荐、好友分享所在的行）。
+/// 元素是否为标签元素（点击推荐、好友推荐、好友分享所在的行）。
 BOOL DKCleanIsTagsElement(id element);
 
 /// 标签元素里由设置项管理的子视图。

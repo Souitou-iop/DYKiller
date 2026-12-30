@@ -18,6 +18,7 @@ static char kDKCleanRowFadedKey;        // 行：直接子视图已挂淡出
 
 static NSHashTable<AWEElementStackView *> *gDKCleanStacks;
 static NSHashTable<UIView *> *gDKCleanEntries;
+static NSHashTable<UIView *> *gDKCleanRecommendLabels;
 
 static CGFloat DKCleanFadeFactor(DKDisplayMode mode) {
     return mode == DKDisplayModeHide ? 0.0 : 1.0;
@@ -47,6 +48,9 @@ static void DKCleanFadeRowContent(UIView *row, DKDisplayMode mode) {
 #pragma mark - 标签元素子视图
 
 static NSString *DKCleanKeyForTagsSubview(UIView *view) {
+    if ([view isKindOfClass:NSClassFromString(@"AFDRecommendToFriendEntranceLabel")]) {
+        return DKKeyPlaybackOtherUserRecommendMode;
+    }
     id element = DKCleanRowElement(DKCleanRowForView(view));
     __block NSString *found = nil;
     DKCleanEnumerateTagsElementViews(element, ^(UIView *candidate, NSString *key) {
@@ -127,11 +131,21 @@ static void DKCleanApplyAuthorTag(UIView *tagView, NSString *key) {
 
 #pragma mark - 全屏观看
 
+static CGFloat DKCleanFullscreenOffset(void) {
+    id stored = [NSUserDefaults.standardUserDefaults objectForKey:DKKeyPlaybackFullscreenOffset];
+    NSInteger value = [stored respondsToSelector:@selector(integerValue)] ? [stored integerValue] : DKPlaybackFullscreenOffsetDefault;
+    value = MIN(DKPlaybackFullscreenOffsetMax, MAX(0, value));
+    return (CGFloat)value;
+}
+
 static void DKCleanApplyEntry(UIView *entry) {
+    if (!entry) return;
     DKDisplayMode mode = DKPrefDisplayMode(DKKeyPlaybackFullscreenMode);
     DKAdjustFade(entry, DKCleanFadeFactor(mode), CGSizeZero);
     BOOL hostHidden = DKCleanHostHidden(entry);
     if (entry.hidden != (hostHidden || mode == DKDisplayModeRemove)) entry.hidden = hostHidden;
+    CGFloat offset = DKCleanFullscreenOffset();
+    DKAdjustTransform(entry, offset > 0.0 ? CGAffineTransformMakeTranslation(0.0, offset) : CGAffineTransformIdentity);
 }
 
 #pragma mark - 应用
@@ -167,6 +181,9 @@ void DKPlaybackCleanRefresh(void) {
     if (!NSThread.isMainThread) {
         dispatch_async(dispatch_get_main_queue(), ^{ DKPlaybackCleanRefresh(); });
         return;
+    }
+    for (UIView *label in gDKCleanRecommendLabels.allObjects) {
+        DKCleanSyncSubview(label, DKKeyPlaybackOtherUserRecommendMode);
     }
     for (UIView *entry in gDKCleanEntries.allObjects) DKCleanApplyEntry(entry);
     for (AWEElementStackView *stack in gDKCleanStacks.allObjects) {
@@ -206,8 +223,9 @@ NSString *DKPlaybackCleanStatus(void) {
     [out appendFormat:@"非默认存值：%@\n", changed.count ? [changed componentsJoinedByString:@" "] : @"无"];
 
     for (UIView *entry in gDKCleanEntries.allObjects) {
-        [out appendFormat:@"全屏观看入口 frame=%@ hidden=%d 淡出=%.2f\n",
-            NSStringFromCGRect(entry.frame), entry.isHidden, DKAdjustFadeFactor(entry)];
+        [out appendFormat:@"全屏观看入口 frame=%@ ty=%.1f 下移=%ldpt hidden=%d 淡出=%.2f\n",
+            NSStringFromCGRect(entry.frame), entry.transform.ty, (long)DKCleanFullscreenOffset(),
+            entry.isHidden, DKAdjustFadeFactor(entry)];
     }
     [out appendFormat:@"已见元素栈=%lu\n", (unsigned long)gDKCleanStacks.allObjects.count];
     for (AWEElementStackView *stack in gDKCleanStacks.allObjects) {
@@ -244,6 +262,19 @@ NSString *DKPlaybackCleanStatus(void) {
 - (void)setHidden:(BOOL)hidden {
     %orig(DKCleanSubviewHidden(self, hidden));
     DKCleanSyncRowOfSubview(self);
+}
+
+- (void)didMoveToWindow {
+    %orig;
+    if (!self.window) return;
+    if (!gDKCleanRecommendLabels) gDKCleanRecommendLabels = [NSHashTable weakObjectsHashTable];
+    [gDKCleanRecommendLabels addObject:self];
+    DKCleanSyncSubview(self, DKKeyPlaybackOtherUserRecommendMode);
+}
+
+- (void)layoutSubviews {
+    %orig;
+    DKCleanSyncSubview(self, DKKeyPlaybackOtherUserRecommendMode);
 }
 
 %end
@@ -300,9 +331,26 @@ NSString *DKPlaybackCleanStatus(void) {
     DKCleanApplyEntry(self);
 }
 
+- (void)layoutSubviews {
+    %orig;
+    DKCleanApplyEntry(self);
+}
+
 %end
 
 %hook AWEPlayInteractionLandscapeFeedController
+
+- (void)viewDidLayoutSubviews {
+    %orig;
+    UIView *entry = [self respondsToSelector:@selector(landscapeEntryView)] ? self.landscapeEntryView : nil;
+    if (entry) DKCleanApplyEntry(entry);
+}
+
+- (void)updateEntryLayoutIfNeededAnimated:(BOOL)animated forbidVideoMoveUp:(BOOL)forbidVideoMoveUp forceUpdate:(BOOL)forceUpdate {
+    %orig;
+    UIView *entry = [self respondsToSelector:@selector(landscapeEntryView)] ? self.landscapeEntryView : nil;
+    if (entry) DKCleanApplyEntry(entry);
+}
 
 - (BOOL)enableShowEntryView {
     if (DKPrefDisplayMode(DKKeyPlaybackFullscreenMode) == DKDisplayModeRemove) return NO;

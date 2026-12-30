@@ -14,12 +14,12 @@ static AWESettingItemModel *DKCleanSettingItem(NSString *key, NSString *title, N
     NSArray<NSArray<NSString *> *> *items = @[
         // 播放页元素
         @[ DKKeyPlaybackFullscreenMode, @"全屏观看",
-           @"播放页中部的「全屏观看」按钮。隐藏：只隐藏按钮内容，保留原位置和点击命中；移除：不显示、不响应点击，并移除按钮占位。" ],
+           @"播放页中部的「全屏观看」按钮。隐藏：只隐藏按钮内容，保留原位置和点击命中；移除：不显示、不响应点击，并移除按钮占位。显示档位可用下方「全屏观看下移」调整位置。" ],
         @[ DKKeyPlaybackDanmakuMode, @"弹幕按钮",
            @"播放页左下信息区的弹幕入口。隐藏：保留原位置和点击命中；移除：同时移除入口并阻止点击。" ],
         // 文案上方
-        @[ DKKeyPlaybackOtherUserRecommendMode, @"其他用户推荐",
-           @"文案上方的其他用户推荐入口。隐藏：保留原位置和点击入口；移除：同时移除该入口及其布局占位。" ],
+        @[ DKKeyPlaybackOtherUserRecommendMode, @"点击推荐",
+           @"左下角的「点击推荐」入口（原「其他用户推荐」）。隐藏：保留原位置和点击入口；移除：同时移除该入口及其布局占位。" ],
         @[ DKKeyPlaybackFriendRecommendMode, @"好友推荐",
            @"文案上方的好友推荐入口。隐藏：保留原位置和点击入口；移除：同时移除该入口及其布局占位。" ],
         @[ DKKeyPlaybackFriendShareMode, @"好友分享",
@@ -49,4 +49,14 @@ static AWESettingItemModel *DKCleanSettingItem(NSString *key, NSString *title, N
         NSString *key = entry[0], *title = entry[1], *info = entry[2];
         DKSettingsRegister(key, ^AWESettingItemModel *{ return DKCleanSettingItem(key, title, info); });
     }
+
+    DKSettingsRegister(DKKeyPlaybackFullscreenOffset, ^AWESettingItemModel *{
+        AWESettingItemModel *item = DKMakeUnitSlider(DKKeyPlaybackFullscreenOffset, @"全屏观看下移",
+            @"0 pt 为抖音原位；数值越大越靠下。", 0, DKPlaybackFullscreenOffsetMax,
+            DKPlaybackFullscreenOffsetDefault, @" pt", ^(__unused NSInteger value) {
+                DKPlaybackCleanRefresh();
+            });
+        return DKSettingsWithInfo(item,
+            @"把「全屏观看」按钮从视频底部向下移，避免挡住字幕；隐藏或移除档位下不显示。");
+    });
 }

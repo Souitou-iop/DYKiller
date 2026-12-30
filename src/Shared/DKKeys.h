@@ -255,6 +255,10 @@ static NSString *const DKKeySpeedFloatPosition = @"DYKillerSpeedFloatPosition";
 
 // 每项单选：0 显示 / 1 隐藏（不显示、仍可点击，位置保留）/ 2 移除（不显示、不可点击，按抖音原生排布收拢）。
 static NSString *const DKKeyPlaybackFullscreenMode         = @"DYKillerPlaybackFullscreenMode";
+// 「全屏观看」入口向下偏移（pt）：0 为抖音原位，默认 40，避免压在视频字幕上。
+static NSString *const DKKeyPlaybackFullscreenOffset       = @"DYKillerPlaybackFullscreenOffset";
+static const NSInteger DKPlaybackFullscreenOffsetDefault   = 40;
+static const NSInteger DKPlaybackFullscreenOffsetMax       = 100;
 static NSString *const DKKeyPlaybackDanmakuMode            = @"DYKillerPlaybackDanmakuMode";
 // 移除首页双列作品流右下角的 AI 按钮。
 static NSString *const DKKeyDoubleColumnRemoveCopilot      = @"DYKillerDoubleColumnRemoveCopilot";

@@ -86,6 +86,7 @@
 @end
 
 @interface AWEPlayInteractionLandscapeFeedController : NSObject
+@property (nonatomic, weak) UIView *landscapeEntryView;
 - (BOOL)enableShowEntryView;
 @end
 

@@ -105,7 +105,9 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
             DKPage(@"播放页精简", @"ic_eyeslash_outlined_20", @[
                 DKSection(@"播放页元素", @[
                     DKRow(DKKeyPlaybackFullscreenMode, @"ic_fullscreen_outlined_16"),
+                    DKRow(DKKeyPlaybackFullscreenOffset, @"ic_boxarrowdown_outlined"),
                     DKRow(DKKeyPlaybackDanmakuMode, @"ic_comment_outlined_20"),
+                    DKRow(DKKeyPlaybackOtherUserRecommendMode, @"ic_thumbsup_outlined_20"),
                     DKRow(DKKeyDoubleColumnRemoveCopilot, @"ic_magic_outlined_20"),
                     DKRow(DKKeyPlaybackRemoveTopicSticker, @"ic_tag_outlined_20"),
                 ]),
@@ -118,7 +120,6 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
                     DKRow(DKKeyPlaybackAnchorsPage, @"ic_tag_outlined_20"),
                 ]),
                 DKSection(@"文案上方", @[
-                    DKRow(DKKeyPlaybackOtherUserRecommendMode, @"ic_user_outlined_20"),
                     DKRow(DKKeyPlaybackFriendRecommendMode, @"ic_user_outlined_20"),
                     DKRow(DKKeyPlaybackFriendShareMode, @"ic_share_outlined"),
                     DKRow(DKKeyPlaybackSelectedMode, @"ic_magic_outlined_20"),
